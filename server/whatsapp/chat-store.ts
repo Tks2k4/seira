@@ -23,6 +23,11 @@ import { type DeliveryState, openDeliveryState } from "./delivery-state.ts";
  * - One person, with either address, has at most one reaction on a message and one vote in a poll: the newest one by
  *   `at`. Taking it back leaves an empty row with its time, so an older one that arrives late does not bring it back.
  * - A message that is deleted for everyone or expired has no reaction and no vote.
+ * - `removeNumber` deletes every row of a number and its search rows. Nothing is written for that number after it, also when
+ *   a history import still runs.
+ * - After `removeNumber` and `clearRemovedText` the file and its write-ahead log hold no text of the number. After any other deletion they can still
+ *   hold parts of it: `secure_delete` clears the place of the row, but not an older copy that a page split left behind, and
+ *   the search index keeps the words until SQLite merges it.
  * - The log table has no message text, no contact name and no phone number.
  * - Mode 600 on the file, mode 700 on its folders, also when they already exist (Linux and macOS).
  */
@@ -174,6 +179,20 @@ export interface ChatStore {
    * `droppedMedia` lists the media that is now unused, for the media cache.
    */
   makePrivate(numberId: string, chat: string): Pick<StoreResult, "droppedMedia">;
+  /**
+   * Deletes every row of a number, also its log and search rows, in one transaction. It covers every table of the database
+   * that has a `number_id` column. The rows of other numbers stay.
+   * `droppedMedia` lists the media that no number uses any more. The store drops everything that still arrives for this id,
+   * so an id is never used again. A second call is safe.
+   * Delete those files, and then call `clearRemovedText`.
+   */
+  removeNumber(numberId: string): Pick<StoreResult, "droppedMedia">;
+  /**
+   * Rewrites the whole file after `removeNumber`, so no text of the number stays in it. This blocks the server while it
+   * runs, and it needs free disk space. It throws when it fails or when a reader blocks it: call it again then. It does not
+   * repeat a rewrite that succeeded.
+   */
+  clearRemovedText(): void;
   chat(numberId: string, chat: string): StoredChat | undefined;
   messages(numberId: string, chat: string): StoredMessage[];
   /** The file of a message that `messages` returns now, so not of a private, deleted or expired one. */
@@ -342,6 +361,7 @@ export function openChatStore(options: ChatStoreOptions): ChatStore {
   const db = new DatabaseSync(file);
   db.exec("PRAGMA journal_mode = WAL");
   db.exec("PRAGMA synchronous = FULL");
+  db.exec("PRAGMA secure_delete = ON");
   db.exec(SCHEMA);
   for (const [table, column] of [["wa_message", "sender_alt"], ["wa_message", "reactions"], ["wa_reaction", "sender_alt"], ["wa_vote", "voter_alt"]]) {
     const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
@@ -405,6 +425,16 @@ export function openChatStore(options: ChatStoreOptions): ChatStore {
   const clearMembers = db.prepare("DELETE FROM wa_member WHERE number_id = ? AND chat_jid = ?");
   const addMember = db.prepare("INSERT OR REPLACE INTO wa_member (number_id, chat_jid, member, role) VALUES (?, ?, ?, ?)");
 
+  const numberMediaHashes = db.prepare("SELECT DISTINCT media_sha256 AS sha256 FROM wa_message WHERE number_id = ? AND media_sha256 IS NOT NULL");
+  const eraseNumberSearch = db.prepare("DELETE FROM wa_message_fts WHERE rowid IN (SELECT seq FROM wa_message WHERE number_id = ?)");
+  /** Every table with a `number_id` column now, also one that another part of the server added to this database. */
+  const numberTables = db.prepare(
+    `SELECT t.name FROM sqlite_master t JOIN pragma_table_info(t.name) c WHERE t.type = 'table' AND c.name = 'number_id'`,
+  );
+  const removedNumbers = new Set<string>();
+  /** False from a removal until the file was rewritten after it. */
+  let rewritten = true;
+
   /** Runs `work` in one transaction. A failure rolls everything back and throws to the caller. */
   function inTransaction<T>(work: () => T): T {
     db.exec("BEGIN IMMEDIATE");
@@ -421,7 +451,7 @@ export function openChatStore(options: ChatStoreOptions): ChatStore {
   }
 
   const discarded = (numberId: string, reason: string): StoreResult => {
-    log.run(now(), numberId, "discarded", reason);
+    if (!removedNumbers.has(numberId)) log.run(now(), numberId, "discarded", reason);
     return { outcome: "discarded", droppedMedia: [] };
   };
 
@@ -467,6 +497,7 @@ export function openChatStore(options: ChatStoreOptions): ChatStore {
   /** Keeps `value` as the newest one of `person` on `message`. */
   function storeAddon(table: typeof reactions, numberId: string, chat: string, message: string, person: Person, value: string, at: number): StoreOutcome {
     return inTransaction(() => {
+      if (removedNumbers.has(numberId)) return discarded(numberId, "removed").outcome;
       if (isStatusUpdate(chat)) return discarded(numberId, "status").outcome;
       const known = chatKind.get(numberId, chat) as { kind: string } | undefined;
       if (known?.kind === "community") return discarded(numberId, "community").outcome;
@@ -490,6 +521,7 @@ export function openChatStore(options: ChatStoreOptions): ChatStore {
 
   function storeInTransaction(numberId: string, message: WaMessage, source: MessageSource): StoreResult {
     const chat = message.chat;
+    if (removedNumbers.has(numberId)) return discarded(numberId, "removed");
     if (isStatusUpdate(chat)) return discarded(numberId, "status");
     const known = chatKind.get(numberId, chat) as { kind: string } | undefined;
     if (known?.kind === "community") return discarded(numberId, "community");
@@ -625,7 +657,7 @@ export function openChatStore(options: ChatStoreOptions): ChatStore {
     upsertGroup(numberId, details) {
       return inTransaction(() => {
         const dropped: string[] = [];
-        if (isStatusUpdate(details.chat)) return { droppedMedia: dropped };
+        if (removedNumbers.has(numberId) || isStatusUpdate(details.chat)) return { droppedMedia: dropped };
         const before = chatKind.get(numberId, details.chat) as { kind: string } | undefined;
         // A message can arrive before the first group event, so the chat was stored as a plain group.
         if (details.kind === "community" && before?.kind !== "community") {
@@ -653,6 +685,7 @@ export function openChatStore(options: ChatStoreOptions): ChatStore {
     },
     storeNewsletter(numberId, { chat, title, weAdmin, post, reactions }) {
       return inTransaction(() => {
+        if (removedNumbers.has(numberId)) return discarded(numberId, "removed");
         setGroup.run(numberId, chat, "newsletter", title ?? null, null, null, asFlag(weAdmin), null, null);
         if (!post) return { outcome: "stored", droppedMedia: [] };
         if (post.chat !== chat) return discarded(numberId, "newsletter");
@@ -666,9 +699,35 @@ export function openChatStore(options: ChatStoreOptions): ChatStore {
         const dropped: string[] = [];
         eraseChatContent(numberId, chat, dropped);
         clearMembers.run(numberId, chat);
-        log.run(now(), numberId, "private", "erased");
+        if (!removedNumbers.has(numberId)) log.run(now(), numberId, "private", "erased");
         return { droppedMedia: dropped };
       });
+    },
+    removeNumber(numberId) {
+      // Before the deletion, so a running import writes nothing more also when the deletion fails.
+      removedNumbers.add(numberId);
+      const droppedMedia = inTransaction(() => {
+        const hashes = (numberMediaHashes.all(numberId) as { sha256: string }[]).map((row) => row.sha256);
+        eraseNumberSearch.run(numberId);
+        for (const { name } of numberTables.all() as { name: string }[]) {
+          db.prepare(`DELETE FROM "${name.replaceAll('"', '""')}" WHERE number_id = ?`).run(numberId);
+        }
+        // FTS5 keeps the words of a deleted row in its index until the parts of the index are merged.
+        db.exec("INSERT INTO wa_message_fts (wa_message_fts) VALUES ('optimize')");
+        return hashes.filter((sha256) => !mediaInUse.get(sha256));
+      });
+      rewritten = false;
+      return { droppedMedia };
+    },
+    clearRemovedText() {
+      if (!rewritten) {
+        // SQLite leaves old copies of rows in the unused part of pages that it split. Only a rewrite of the file drops them.
+        db.exec("VACUUM");
+        rewritten = true;
+      }
+      // SQLite reports a checkpoint that a reader blocks in its answer, not as an error.
+      const { busy } = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as { busy: number };
+      if (busy !== 0) throw new Error("The write-ahead log is in use.");
     },
     chat(numberId, chat) {
       const row = db.prepare("SELECT * FROM wa_chat WHERE number_id = ? AND chat_jid = ?").get(numberId, chat) as Row | undefined;
