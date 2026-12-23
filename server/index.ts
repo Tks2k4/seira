@@ -406,7 +406,7 @@ import {
   TEAM_MEMORY_PROMPT,
   TRIGGER_PROMPT,
   ROUTINE_EXECUTION_PROMPT, READ_ONLY_ROUTINE_EXECUTION_PROMPT,
-  WEBHOOK_PROMPT, BOT_API_PROMPT, BOT_API_OWNER_PROMPT, AUTOMATION_REPLY_PROMPT,
+  WEBHOOK_PROMPT, BOT_API_PROMPT, WHATSAPP_CHAT_PROMPT, BOT_API_OWNER_PROMPT, AUTOMATION_REPLY_PROMPT,
   resolveComputerPromptKind,
   savedLoginsPrompt, heavyPrompt,
   teamAvailabilityPart, teamRosterPart, rhythmSystemPrompt,
@@ -456,7 +456,7 @@ import { activeRoutinesContext } from "./active-routines-context.ts";
 import { createRefusedHandoffs } from "./host/refused-handoffs.ts"; import { automationContextText, createAutomationReports, newestAutomationLines, routineRunNeedsReview } from "./automation-reports.ts"; import { createAutomationDestinations } from "./automation-destinations.ts"; import { createTeamRoutines } from "./host/team-routines.ts"; import { botOwner } from "../shared/bot-owner.ts"; import { forgetMember } from "./bot-owners.ts"; import { createProactive } from "./host/proactive.ts"; import { createFirstHourHooks, startFirstHour, welcomeDonePatch } from "./host/first-hour-host.ts"; import { greetingMessage } from "./host/first-hour.ts"; import { READ_AND_DRAFT_PARTS, READ_AND_DRAFT_REFUSAL, READ_AND_DRAFT_TOOLS, recordsAnswer } from "./read-and-draft.ts"; import { createPresenceRoutes } from "./routes/presence.ts"; import { apiMade, createBriefingHost, othersInThread, ownerAuth, ownerConversation, ownerPlace, replayOptions, serverOwner } from "./host/briefing-host.ts"; import { needsYouNow, type TodaySources } from "./today.ts"; import { createTeamPresenceHost } from "./host/team-presence-host.ts";
 import { engineLabel, LimitResetClock, nearLimitNote } from "./limit-resets.ts"; import { CodexSavedResets } from "./codex-saved-resets.ts"; import { CodexResetUse } from "./codex-reset-use.ts"; import { createSavedResetUse, type SavedResetUse } from "./host/saved-reset-use.ts"; import { createOwnersOwnWork } from "./host/owners-own-work.ts"; import { loadPlanUsage, planAccountsFromInstances } from "./plan-usage.ts"; import { PlanUsageHistory } from "./plan-usage-history.ts"; import { rotatesAccounts } from "../shared/limit-backup.ts"; import { LimitFailovers, billsEachUse } from "./limit-failover.ts"; import { createLimitResetRoutes } from "./routes/limit-resets.ts"; import { createLimitContinuations, cutOffContinuations } from "./limit-continuations.ts"; import { createAiPool } from "./host/ai-pool.ts"; import { markAfterPick, poolReading } from "./ai-pool.ts";
 import { NO_SUCH_TRIGGER, parseTriggerRequest, triggerTarget } from "./trigger-tools.ts"; import { WebhookRequestError, WebhookRequestService } from "./webhook-requests.ts"; import { createAppTriggerHost } from "./app-trigger-host.ts";
-import { whatsappAgentPolicy } from "./whatsapp-agent/eligibility.ts"; import { createWhatsAppAgentHost } from "./whatsapp-agent/host.ts"; import { voiceNoteTranscriber } from "./whatsapp-agent/speech.ts"; import { createWhatsAppInstaller } from "./whatsapp/install.ts"; import { createWhatsAppInstallRoutes } from "./routes/whatsapp-install.ts";
+import { whatsappAgentAllowed, whatsappAgentPolicy } from "./whatsapp-agent/eligibility.ts"; import { createWhatsAppAgentHost } from "./whatsapp-agent/host.ts"; import { voiceNoteTranscriber } from "./whatsapp-agent/speech.ts"; import { createWhatsAppInstaller } from "./whatsapp/install.ts"; import { withholdNativeContent } from "./drivers/native.ts"; import { whatsappBots } from "./whatsapp/bots.ts"; import { createWhatsAppHost, startAfterInstall } from "./whatsapp/host.ts"; import { createWhatsAppChatRoutes } from "./routes/whatsapp-chats.ts"; import { createWhatsAppInstallRoutes } from "./routes/whatsapp-install.ts";
 import { appliesNow, directApply, UNDO_STALE, type DirectApply } from "./direct-apply.ts";
 import { createTeamMemoryRequests } from "./team-memory-requests.ts";
 import { createAgentCard } from "./chat-widgets.ts";
@@ -2766,7 +2766,7 @@ const outsideLineage = createOutsideLineage({
   writer: (routineId) => cloudRoutineAuthors?.writer(routineId), starters: (threadId) => cloudThreadStarters(threadId), guestOpened: cloudGuestOpened, ownerPerson: cloudOwnerPerson, ...(DESKTOP_MANAGED ? { member: { driven: memberTurns.driven, reads: (from: string, to: string) => memberTurns.readable(from)(to) } } : SELF_HOSTED && !HOSTED_WORKSPACE ? { member: selfHostedMembers } : {}),
   node: (id) => coordinator.node(id), active: () => coordinator.active(), language: (threadId) => threadLanguage(threadId),
 });
-const { outsideDrivenThread, cloudGuestDriven, cloudGuestDrivenHandoff, outsideWorkStaysHere, confinedWhy, guestEngineRefusal } = outsideLineage; const botApiManager = new BotApiManager(), /** One person's server (own-home.ts: no members, at most one admin and by address), read live; a personal Cloud is its owner's. */ botApiAsOwnerAvailable = () => sharedWorkspaceFullAccessEnabled() || (!HOSTED_WORKSPACE && !CLOUD_TEAM && oneOwner({ managed: false, shared: sharedMembership(), admins: signInAllowList().admins })); /** Fenced unless its key acts as the owner now (bot-api-host.ts). */ function botApiThread(id: string): boolean { const owner = store.botByThread(id), task = owner && store.taskByThread(owner.id, id); return Boolean(owner && task?.botApi && !(task.botApiAsOwner && botApiManager.actsAsOwner(owner.id) && botApiAsOwnerAvailable())); }
+const { outsideDrivenThread, cloudGuestDriven, cloudGuestDrivenHandoff, outsideWorkStaysHere, confinedWhy, guestEngineRefusal } = outsideLineage; const botApiManager = new BotApiManager(), /** One person's server (own-home.ts: no members, at most one admin and by address), read live; a personal Cloud is its owner's. */ botApiAsOwnerAvailable = () => sharedWorkspaceFullAccessEnabled() || (!HOSTED_WORKSPACE && !CLOUD_TEAM && oneOwner({ managed: false, shared: sharedMembership(), admins: signInAllowList().admins })); /** Fenced: a WhatsApp chat always, a Bot API thread unless its key acts as the owner now (bot-api-host.ts). */ function botApiThread(id: string): boolean { const owner = store.botByThread(id), task = owner && store.taskByThread(owner.id, id); return task?.whatsapp === true || Boolean(owner && task?.botApi && !(task.botApiAsOwner && botApiManager.actsAsOwner(owner.id) && botApiAsOwnerAvailable())); } const whatsappThread = (id: string): boolean => { const owner = store.botByThread(id); return Boolean(owner && store.taskByThread(owner.id, id)?.whatsapp); };
 const { messagePage, messageWindow } = messagePages(store);
 const replyVoiceNotes = createReplyVoiceNotes({ store, config: () => cfg, voiceReady: tts.voiceReady, speak: tts.speak, save: saveAudio, remove: deleteAttachment, redact: redactSecretsInText, language: threadLanguage });
 const { cloudLendingTurn, cloudLendingRefusalNotice, cloudLendingRefusalForBot, cloudLendingRefusal, cloudThreadStarters, cloudBotOpened, cloudLendingView, cloudReportFromOthers, handsOnLending, handedInUnproven, cloudOwnTurnRefusal, roomTurnStarted, roomTurnEnded, roomRun } = createCloudLendingTurns({
@@ -3851,6 +3851,7 @@ function runRootTurn(node: HandoffView, bot: BotRecord, signal: AbortSignal, com
   if (composed.turn === "rerun" && node.goalRunId && !oneOnOneGoals.isLive(node.threadId, node.goalRunId)) {
     return Promise.resolve({ ok: false, text: "The goal run this step belonged to ended with the restart." });
   }
+  if (composed.turn === "rerun" && whatsappThread(node.threadId)) return Promise.resolve({ ok: false, text: "The restart ended the turn. Its record has none of the chat's words, so the chat waits for the person." });
   if (composed.turn === "rerun") store.appendMessage(node.threadId, { role: "bot", kind: "activity", tool: noticeTool("chat.notice.resumingAfterRestart", undefined, { ok: true }) });
   parkedSeats.delete(node.id);
   const owner = directRequestOwners.get(node.threadId);
@@ -7403,7 +7404,7 @@ async function beginTurn(
   const personConfined = cloudGuestDriven(threadId) || selfHostedMembers.sends(opts?.sender?.id) || cloudGuestDrivenHandoff(opts?.coordination?.id);
   const guestConfined = personConfined || botApiThread(threadId), boxConfined = !guestConfined && teamTurnsUnboxed(CLOUD_TEAM, botBox);
   if ((guestConfined || boxConfined) && instance.adapter.capabilities.guestTurns !== "confined" && !(guestConfined && !botApiThread(threadId) && (selfHostedMembers.driven(threadId) || selfHostedMembers.sends(opts?.sender?.id)))) {
-    throw Object.assign(new PublicError(boxConfined ? serverLine(threadLanguage(threadId), "server.teamBox.engineRefusal") : botApiThread(threadId) ? serverLine(threadLanguage(threadId), "server.botApi.engineRefusal") : guestEngineRefusal(threadId), 409), { code: "guest_engine" });
+    throw Object.assign(new PublicError(boxConfined ? serverLine(threadLanguage(threadId), "server.teamBox.engineRefusal") : botApiThread(threadId) ? serverLine(threadLanguage(threadId), whatsappThread(threadId) ? "server.whatsapp.engineRefusal" : "server.botApi.engineRefusal") : guestEngineRefusal(threadId), 409), { code: "guest_engine" });
   }
   const resolvedImages = extractTurnImages(text);
   const usesNativeImageInput = instance.adapter.capabilities.nativeImageInput === true;
@@ -7537,7 +7538,7 @@ async function beginTurn(
   beginInternalCapabilityGeneration(threadId, dispatchClaimId);
   if (!opts?.coordination && !opts?.compactOnly && (!opts?.cardContinuation || opts.goalRunId)) {
     const opener = handoffOpener({ botId: bot.id, threadId }, threadId);
-    coordinator.beginTurn({ id: dispatchClaimId, address: { botId: bot.id, threadId }, brief: resolvedImages.text,
+    coordinator.beginTurn({ id: dispatchClaimId, address: { botId: bot.id, threadId }, brief: whatsappThread(threadId) ? userMessage.text ?? "" : resolvedImages.text,
       level: approvalModeForTurn(bot, commsDepth > 0, threadId), ...(opener ? { opener } : {}), origin: requestOrigin,
       ...(opts?.goalRunId ? { goalRunId: opts.goalRunId } : {}) });
   }
@@ -7595,7 +7596,7 @@ async function beginTurn(
       const selection = selectReplay(context, { budgetBytes: cfg.context?.rebuildBytes ?? DEFAULT_REBUILD_BYTES, excludedIds: skipTranscript, compaction: record, tools: replayToolCalls(activeMessages, cfg.context) });
       const transcript = selection.transcript.map(({ role, text }) => ({ role, text }));
       const contextReset = selection.compacted > 0 && record?.id !== task.appliedCompactionId;
-      const accessReset = turnReaders.turns.begin(threadId, bot.id);
+      const accessReset = turnReaders.turns.begin(threadId, bot.id) || whatsappThread(threadId);
       if (contextReset || accessReset) store.patchTask(bot.id, threadId, { resumeCursors: {} });
       // Engines keep a session in the folder it started in, so a thread that follows its bot to the bot's working folder starts a new one there.
       const followed = folderToFollow(bot, threadId, task.cwd, { worksInFolders: supportsWorkspaceFiles(instance.driverKind), keepsPrivateFolder: guestConfined || cloudGuestOpened(threadId) }); if (followed) store.patchTask(bot.id, threadId, { cwd: followed, resumeCursors: {} });
@@ -8171,7 +8172,7 @@ async function beginTurn(
         { id: "skills", label: "Skills index", text: privateWorkspace ? skillsHost.skillsIndex(store.bot(bot.id) ?? bot, threadId, instance, cwd ?? null) : "" },
         { id: "skill-instructions", label: "Skill instructions", text: skillInstructions },
         { id: "playbooks", label: "Playbooks", text: packagePlaybooks },
-        { id: "webhook", label: "Webhook provenance", text: opts?.automationSource === "webhook" ? WEBHOOK_PROMPT : opts?.automationSource === "api" ? (botApiThread(threadId) ? BOT_API_PROMPT : BOT_API_OWNER_PROMPT) : "" },
+        { id: "webhook", label: "Webhook provenance", text: opts?.automationSource === "webhook" ? WEBHOOK_PROMPT : opts?.automationSource === "api" ? (whatsappThread(threadId) ? WHATSAPP_CHAT_PROMPT : botApiThread(threadId) ? BOT_API_PROMPT : BOT_API_OWNER_PROMPT) : "" },
         { id: "automation-reply", label: "Automation reply", text: opts?.automationSource && automationReports.reportsElsewhere(threadId) ? AUTOMATION_REPLY_PROMPT : "" },
         { id: "mentions", label: "Mentions", text: (tagged.length ? `The user named these existing teammates: ${tagged.map(b => `${peerName(b.name)} (${b.id})`).join(", ")}. Use coordinate_bots when their contribution is needed; do not substitute native helper agents for these bots.` : "") + placesElsewhere.mentioned(providerText, store.bots) + (toolText ? ` ${toolText}` : "") },
       ].filter((part) => (apiFenced ? BOT_API_PARTS.has(part.id) : !confined || READ_AND_DRAFT_PARTS.has(part.id))), integrations.agents, { replyStyle: liveBot?.replyStyle ?? bot.replyStyle, rules: cfg.everyBotRules, keep: memberPartFilter(memberConfined), memberInstructions: identity.memberInstructions });
@@ -8206,7 +8207,7 @@ async function beginTurn(
         approvalMode: approvalModeForTurn(bot, commsDepth > 0, threadId),
         approvalModeNow: () => liveApprovalMode(bot, threadId, commsDepth > 0),
         toolScope,
-        ...(guestConfined || boxConfined ? { guestConfined: true, confinedWhy: boxConfined ? serverLine(threadLanguage(threadId), "server.teamBox.confinedWhy") : botApiThread(threadId) ? serverLine(threadLanguage(threadId), "server.botApi.confinedWhy") : confinedWhy(threadId) } : {}),
+        ...(guestConfined || boxConfined ? { guestConfined: true, confinedWhy: boxConfined ? serverLine(threadLanguage(threadId), "server.teamBox.confinedWhy") : botApiThread(threadId) ? serverLine(threadLanguage(threadId), whatsappThread(threadId) ? "server.whatsapp.confinedWhy" : "server.botApi.confinedWhy") : confinedWhy(threadId) } : {}),
         ...(memberConfined ? { asksForEveryTool: true } : {}),
         model,
         effort,
@@ -9222,7 +9223,17 @@ const appTriggers = createAppTriggerHost({ store, webhooks, workflowName: (id) =
 const workflowStarts = createWorkflowStarts({ routines: () => routines, webhooks: () => webhooks, appTriggers: () => appTriggers.manager, appAccessRefusal: appTriggers.accessRefusal, log: (line) => console.error(line) });
 tieAutomationsToBots(store, { routines: routines!, webhooks, apps: appTriggers.manager, waits: botWaits });
 const moveAutomations = { routines: () => routines, calls: () => calendarCalls, webhooks: () => webhooks, appEvents: () => appTriggers.manager, waits: () => botWaits }; ROUTES.push(appTriggers.routes); ROUTES.unshift(createMoveFreezeRoutes({ freeze: moveFreeze, lifecycle: serverLifecycle, automationsOff: () => switchAutomationsOff(moveAutomations), restart: () => { restartRequested = true; gracefulShutdown(); }, busy: createMoveWaits({ bots: () => store.bots, rooms: () => store.groups, answering: (id) => watchdog.answering(id), turn: botHasActiveTurn, runs: () => routines?.listRuns() ?? [], roomWorking: (id) => { const group = store.group(id); return Boolean(group && groupIsWorking(group)); }, handoffs: () => coordinator.active(), exists: (node) => !(!node.parentId && node.groupId ? roomRootProblem(node) : roomHandoffProblem(node)), signingIn: () => providerAuthSessions.active }) }));
-const whatsappAgents = createWhatsAppAgentHost({ dataDir: DATA_DIR, attachmentsDir: ATTACHMENTS_DIR, store, ...whatsappAgentPolicy(() => ({ hosted: HOSTED_WORKSPACE, sharedFullAccess: SHARED_WORKSPACE_FULL_ACCESS, team: CLOUD_TEAM !== null, personalCloud: CLOUD_PERSONAL, shared: sharedMembership(), admins: signInAllowList().admins })), held: (botId) => botHolds.held(botId), turnHeld: () => lifecycleTurnHold() !== null, send: async (input) => { assertLifecycleTurns(); return acceptDirectSend(input); }, busy: threadBusy, handedOn: directRootPending, opened: (threadId) => { if (CLOUD_OWNER_KEY) threadStarters.set(threadId, CLOUD_OWNER_KEY); }, language: (threadId) => (threadId ? threadLanguage(threadId) : appLanguage()), transcriber: () => voiceNoteTranscriber(() => cfg), record: (auth, row) => appendAdminAction(DATA_DIR, { ...row, actor: decisionActorFor(auth) }) }); ROUTES.push(whatsappAgents.routes); ROUTES.push(createWhatsAppInstallRoutes({ enabled: () => whatsappPreviewFromEnv(process.env), installer: createWhatsAppInstaller({ dataDir: DATA_DIR }), record: (auth, row) => appendAdminAction(DATA_DIR, { ...row, actor: decisionActorFor(auth) }) }));
+withholdNativeContent(whatsappThread); const whatsappServer = () => ({ hosted: HOSTED_WORKSPACE, sharedFullAccess: SHARED_WORKSPACE_FULL_ACCESS, team: CLOUD_TEAM !== null, personalCloud: CLOUD_PERSONAL, shared: sharedMembership(), admins: signInAllowList().admins });
+const whatsappAgents = createWhatsAppAgentHost({ dataDir: DATA_DIR, attachmentsDir: ATTACHMENTS_DIR, store, ...whatsappAgentPolicy(whatsappServer), held: (botId) => botHolds.held(botId), turnHeld: () => lifecycleTurnHold() !== null, send: async (input) => { assertLifecycleTurns(); return acceptDirectSend(input); }, busy: threadBusy, handedOn: directRootPending, opened: (threadId) => { if (CLOUD_OWNER_KEY) threadStarters.set(threadId, CLOUD_OWNER_KEY); }, language: (threadId) => (threadId ? threadLanguage(threadId) : appLanguage()), transcriber: () => voiceNoteTranscriber(() => cfg), record: (auth, row) => appendAdminAction(DATA_DIR, { ...row, actor: decisionActorFor(auth) }) }); ROUTES.push(whatsappAgents.routes); 
+const whatsappInstaller = createWhatsAppInstaller({ dataDir: DATA_DIR, stopEngine: () => whatsappNative.stop() });
+const whatsappPreview = () => whatsappPreviewFromEnv(process.env); const whatsappNative = createWhatsAppHost({
+  dataDir: DATA_DIR, installer: whatsappInstaller, store, startTurn, threadBusy, canStart: canAdmitDirectTurn, ...whatsappBots(() => store, threadBusy, appLanguage),
+  enabled: whatsappPreview, available: () => whatsappAgentAllowed(whatsappServer()),
+  turnHeld: () => workspaceMaintenance.active || moveFreeze.frozen() || lifecycleTurnHold() !== null,
+  canConfine: (botId) => registry.get(store.bot(botId)?.modelSelection.instanceId ?? "")?.adapter.capabilities.guestTurns === "confined",
+  opened: (threadId) => { if (CLOUD_OWNER_KEY) threadStarters.set(threadId, CLOUD_OWNER_KEY); },
+});
+ROUTES.push(createWhatsAppChatRoutes({ enabled: whatsappPreview, host: whatsappNative }), createWhatsAppInstallRoutes({ enabled: whatsappPreview, installer: startAfterInstall(whatsappInstaller, () => { if (!moveFreeze.frozen()) whatsappNative.start(); }), record: (auth, row) => appendAdminAction(DATA_DIR, { ...row, actor: decisionActorFor(auth) }) }));
 ROUTES.push(createPerfDiagnosticsRoutes({ text: perf.text, bots: perf.bots })); ROUTES.push(createLimitResetRoutes({ clock: limitClock, refreshSavedResets: (maxAgeMs) => savedResets.refresh(maxAgeMs), useSavedReset: (auth, engine, conversation) => ownerOrAdmin(auth) ? savedResetUse.usedByPerson(engine, conversation, decisionActorFor(auth)) : null, routines: routines!, requests: routineRequests, engineName, threadEngine: (botId, threadId) => turnSelection(botId, threadId)?.instanceId,
   threadTitle: conversationTitle,
   created: (id, auth) => cloudRoutineAuthors?.wrote(id, auth.kind === "session" ? actorKey(auth) : CLOUD_NOBODY_KEY) }));
@@ -15137,6 +15148,7 @@ upgrades.attach(server, handleRequest);
 
 moveFreeze.hold(() => calendarCalls.start(), () => calendarCalls.stop());
 moveFreeze.hold(() => whatsappAgents.start(), () => whatsappAgents.stop());
+moveFreeze.hold(() => whatsappNative.start(), () => void whatsappNative.stop());
 
 // Resolve the edition before accepting requests so /api/edition is never a guess.
 console.log(describeEdition(await loadEnterpriseLayer()));
@@ -15328,6 +15340,7 @@ let enginesStopped = false; const gracefulShutdown = createGracefulShutdown({
       tunnelListener?.close(); void tailnetShare.close(); phoneRelay?.stop(); stopServerConnectedApps();
     },
     () => phoneScreen.closeAll(),
+    () => whatsappNative.close(),
     () => shareComputer.shutdown(),
     // Marked here too, not only at exit: Windows can end this process while a slower job still runs.
     async () => { await managedDesktop.close(); if (!(await registry.disposeAll()).ok) throw new Error("A provider did not shut down cleanly"); enginesStopped = true; finishAntigravityRun(); },

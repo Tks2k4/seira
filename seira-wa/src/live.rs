@@ -194,6 +194,9 @@ impl Keeper {
                     // The client reports every try to connect again.
                     let repeated =
                         matches!(&*event, ClientEvent::Disconnected(_)) && connected == Some(false);
+                    if is_connected {
+                        feed.introduce(&client);
+                    }
                     if !repeated {
                         feed.emit(&status);
                     }
