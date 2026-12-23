@@ -452,7 +452,85 @@ describe("numbers", () => {
     expect(driver.status("n1")).toEqual({ state: "updating" });
     expect(driver.status("out")).toEqual({ state: "signed_out" });
     driver.setUpdating(false);
+    expect(driver.status("n1")).toEqual({ state: "connected" });
+  });
+
+  it("keeps the warning about a phone that is offline when the connection drops, also under the mark", () => {
+    const { driver, child } = start();
+    connect(driver, child);
+    child.say({ type: "status", number: "n1", state: "disconnected", phone_offline_days: 12 });
+    const offline = driver.status("n1");
+    expect(offline).toMatchObject({ state: "reconnecting", phoneOfflineDays: 12 });
+    child.say({ type: "status", number: "n1", state: "connected" });
+    driver.setUpdating(true);
+    child.say({ type: "status", number: "n1", state: "disconnected", phone_offline_days: 12 });
+    expect(driver.status("n1")).toEqual({ state: "updating" });
+    driver.setUpdating(false);
+    expect(driver.status("n1")).toEqual(offline);
+  });
+
+  it("does not bring back a number that is removed when it shows the update", () => {
+    const { driver, child } = start();
+    connect(driver, child);
+    driver.onStatus((id, status) => { if (status?.state === "updating") driver.unregister(id); });
+    driver.setUpdating(true);
+    driver.setUpdating(false);
+    expect(driver.status("n1")).toBeUndefined();
+  });
+
+  it("keeps the real status under the mark: a connected number can send, and a number that went down shows it later", async () => {
+    const { driver, child } = start();
+    connect(driver, child);
+    driver.register("held");
+    child.say({ type: "status", number: "held", state: "paused", until: 1_700_000_000_000 });
+    const held = driver.status("held");
+    expect(held?.state).toBe("paused");
+    driver.setUpdating(true);
+    driver.setUpdating(true);
+    expect(driver.status("held")).toEqual({ state: "updating" });
+    void driver.request({ type: "send", number: "n1", chat, text: "x" });
+    expect(child.frames().at(-1)).toMatchObject({ type: "send", number: "n1" });
+    child.end();
+    await expect(driver.request({ type: "send", number: "n1", chat, text: "x" })).resolves.toMatchObject({ ok: false });
+    driver.setUpdating(false);
     expect(driver.status("n1")).toEqual({ state: "reconnecting" });
+    expect(driver.status("held")).toEqual(held);
+  });
+
+  it("keeps showing updating until the number is connected, and leaves a number that is still linking", () => {
+    const { driver, child } = start();
+    connect(driver, child);
+    driver.register("new", "linking");
+    driver.setUpdating(true);
+    expect(driver.status("new")).toEqual({ state: "linking" });
+    child.say({ type: "status", number: "n1", state: "disconnected" });
+    child.say({ type: "status", number: "n1", state: "connecting" });
+    expect(driver.status("n1")).toEqual({ state: "updating" });
+    child.say({ type: "status", number: "n1", state: "connected" });
+    expect(driver.status("n1")).toEqual({ state: "connected" });
+    child.say({ type: "status", number: "n1", state: "connecting" });
+    expect(driver.status("n1")).toEqual({ state: "reconnecting" });
+  });
+});
+
+describe("a program that is looked up before each start", () => {
+  it("asks again for every run", () => {
+    const files = ["/tools/1/seira-wa", "/tools/2/seira-wa"];
+    const { spawn, child } = start({ executable: () => files.shift() ?? null });
+    child.end();
+    vi.advanceTimersByTime(1_000);
+    expect(spawn.mock.calls.map((call) => (call as unknown[])[0])).toEqual(["/tools/1/seira-wa", "/tools/2/seira-wa"]);
+  });
+
+  it("starts nothing when there is no verified program, and looks again later", () => {
+    let file: string | null = null;
+    const { driver, spawn, problems } = setup({ executable: () => file });
+    driver.start();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(problems).toEqual(["spawn_failed"]);
+    file = "/tools/1/seira-wa";
+    vi.advanceTimersByTime(1_000);
+    expect(spawn).toHaveBeenCalledTimes(1);
   });
 });
 
